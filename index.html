@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -17,7 +17,9 @@
     button.fav-active { background: #422006; border: 1px solid var(--fav); color: var(--fav); }
     main { max-width: 1100px; margin: 20px auto; padding: 0 16px 100px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+    .vod-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
     .card { background: var(--card); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .poster { width: 100%; height: 130px; object-fit: cover; border-radius: 8px; background: #0f172a; }
     .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .muted { color: var(--muted); font-size: 0.9rem; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -34,14 +36,13 @@
   <header>
     <strong>📺 Mi Hub TV</strong>
     <div class="row">
-      <input id="search" type="search" placeholder="Buscar canal..." />
+      <input id="search" type="search" placeholder="Buscar canal o película..." />
       <button id="btn-auth" class="ghost" onclick="toggleAuthBox()">Entrar</button>
       <button id="btn-cast" class="secondary" onclick="connectCast()">📡 Cast</button>
     </div>
   </header>
 
   <main>
-    <!-- Panel de inicio de sesión -->
     <section id="auth-box" class="auth-box">
       <div id="auth-logged-out">
         <strong style="display:block; margin-bottom:8px;">Sincronizar favoritos e historial</strong>
@@ -59,7 +60,6 @@
       </div>
     </section>
 
-    <!-- Aviso automático para Samsung Internet u otros navegadores sin Cast -->
     <div id="no-cast-notice" class="notice">
       <div style="margin-bottom: 8px;">
         <strong>Cast nativo no disponible en este navegador.</strong>
@@ -81,7 +81,6 @@
       </div>
     </section>
 
-    <!-- Historial sincronizado -->
     <section id="history-section" style="display:none; margin-bottom:22px;">
       <h2 style="margin-bottom:10px;">Seguir viendo</h2>
       <div id="history-list" class="history-row"></div>
@@ -90,14 +89,18 @@
     <div class="row" style="justify-content:space-between; margin-bottom:10px;">
       <h2 style="margin:0;">En vivo ahora</h2>
       <div class="row">
-        <button id="filter-all" class="secondary" onclick="setFavFilter(false)">Todos</button>
-        <button id="filter-fav" class="ghost" onclick="setFavFilter(true)">★ Favoritos</button>
+        <button id="filter-all" class="secondary" onclick="setLiveFilter('all')">Todos</button>
+        <button id="filter-fav" class="ghost" onclick="setLiveFilter('fav')">★ Favoritos</button>
+        <button id="filter-pluto" class="ghost" onclick="setLiveFilter('pluto')">Pluto TV</button>
       </div>
     </div>
     <div id="channels" class="grid">Cargando canales...</div>
 
-    <h2 style="margin-top: 28px;">Pluto TV (Sin registro - Paso 4)</h2>
-    <p class="muted">En el próximo paso sumamos las películas/series gratuitas de TMDB y la guía EPG "Ahora".</p>
+    <div class="row" style="justify-content:space-between; margin: 28px 0 10px;">
+      <h2 style="margin:0;">Pluto TV — On Demand (Sin registro)</h2>
+      <span class="muted">Abre en app/web oficial y guarda en historial</span>
+    </div>
+    <div id="pluto-vod" class="vod-grid"></div>
   </main>
 
   <div class="cast-bar">
@@ -109,16 +112,36 @@
   </div>
 
   <script>
-    // 1. PEGAR AQUÍ TUS LLAVES DE SUPABASE
     const SUPABASE_URL = "https://xgwlhqncsihttcgtnhbi.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_fatELLbmIZcrWzQAJIu8jQ_kK29evYz";
+
+    // Catálogo inicial editable de Pluto TV On Demand (reemplazá o ampliá con tus fichas)
+    const PLUTO_VOD_ITEMS = [
+      {
+        id: "pluto_vod_live_tv",
+        type: "movie",
+        title: "Explorar Películas Pluto TV",
+        year: "AR/LATAM",
+        poster_url: "",
+        target_url: "https://pluto.tv/latam/on-demand/movies"
+      },
+      {
+        id: "pluto_vod_series",
+        type: "tv",
+        title: "Explorar Series Pluto TV",
+        year: "AR/LATAM",
+        poster_url: "",
+        target_url: "https://pluto.tv/latam/on-demand/series"
+      }
+    ];
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     let currentUser = null;
     let channels = [];
-    let favIds = new Set();
+    let favLiveIds = new Set();
+    let favVodIds = new Set();
     let historyItems = [];
-    let onlyFavs = false;
+    let liveFilter = 'all';
     let currentChannel = null;
     let castSession = null;
     let castAvailable = false;
@@ -126,15 +149,11 @@
     const isAndroid = /Android/i.test(navigator.userAgent);
     const isSamsungInternet = /SamsungBrowser/i.test(navigator.userAgent);
 
-    // --- UI y Auth ---
     function toggleAuthBox() {
       const box = document.getElementById('auth-box');
       box.style.display = box.style.display === 'block' ? 'none' : 'block';
     }
-
-    function setAuthMsg(msg) {
-      document.getElementById('auth-msg').textContent = msg;
-    }
+    function setAuthMsg(msg) { document.getElementById('auth-msg').textContent = msg; }
 
     async function signIn() {
       const email = document.getElementById('auth-email').value.trim();
@@ -150,12 +169,10 @@
       const password = document.getElementById('auth-pass').value;
       const { error } = await sb.auth.signUp({ email, password });
       if (error) return setAuthMsg('Error: ' + error.message);
-      setAuthMsg('Cuenta creada. Si tu proyecto pide confirmar email, revisá tu correo y luego iniciá sesión.');
+      setAuthMsg('Cuenta creada. Revisá tu correo si pide confirmación.');
     }
 
-    async function signOut() {
-      await sb.auth.signOut();
-    }
+    async function signOut() { await sb.auth.signOut(); }
 
     function updateAuthUI(user) {
       currentUser = user;
@@ -170,71 +187,74 @@
         btn.textContent = 'Entrar';
         document.getElementById('auth-logged-out').style.display = 'block';
         document.getElementById('auth-logged-in').style.display = 'none';
-        favIds.clear();
+        favLiveIds.clear();
+        favVodIds.clear();
         historyItems = [];
         renderHistory();
         applyFilters();
       }
     }
 
-    sb.auth.onAuthStateChange((_event, session) => {
-      updateAuthUI(session?.user || null);
-    });
+    sb.auth.onAuthStateChange((_event, session) => updateAuthUI(session?.user || null));
 
-    // --- Favoritos e Historial en Supabase ---
     async function loadUserData() {
       if (!currentUser) return;
       const [favRes, histRes] = await Promise.all([
-        sb.from('favorites').select('item_id').eq('item_type', 'live'),
-        sb.from('watch_history').select('*').order('last_watched_at', { ascending: false }).limit(8)
+        sb.from('favorites').select('item_id, item_type'),
+        sb.from('watch_history').select('*').order('last_watched_at', { ascending: false }).limit(10)
       ]);
-      favIds = new Set((favRes.data || []).map(f => f.item_id));
+      favLiveIds = new Set((favRes.data || []).filter(f => f.item_type === 'live').map(f => f.item_id));
+      favVodIds = new Set((favRes.data || []).filter(f => f.item_type !== 'live').map(f => f.item_id));
       historyItems = histRes.data || [];
       renderHistory();
       applyFilters();
     }
 
-    async function toggleFavorite(id) {
+    async function toggleFavorite(id, itemType) {
       if (!currentUser) {
         document.getElementById('auth-box').style.display = 'block';
         setAuthMsg('Iniciá sesión para guardar favoritos.');
         return;
       }
-      const ch = channels.find(c => c.id === id);
-      if (!ch) return;
+      const isLive = itemType === 'live';
+      const setRef = isLive ? favLiveIds : favVodIds;
+      const item = isLive
+        ? channels.find(c => c.id === id)
+        : PLUTO_VOD_ITEMS.find(v => v.id === id);
+      if (!item) return;
 
-      if (favIds.has(id)) {
+      if (setRef.has(id)) {
         const { error } = await sb.from('favorites').delete()
-          .eq('user_id', currentUser.id).eq('item_id', id).eq('item_type', 'live');
-        if (!error) favIds.delete(id);
+          .eq('user_id', currentUser.id).eq('item_id', id).eq('item_type', itemType);
+        if (!error) setRef.delete(id);
       } else {
         const { error } = await sb.from('favorites').upsert({
           user_id: currentUser.id,
-          item_id: ch.id,
-          item_type: 'live',
-          title: ch.name,
-          poster_url: ch.logo_url || null,
-          platform: 'm3u'
+          item_id: item.id,
+          item_type: itemType,
+          title: isLive ? item.name : item.title,
+          poster_url: item.logo_url || item.poster_url || null,
+          platform: isLive ? (item.platform || 'm3u') : 'pluto_tv'
         }, { onConflict: 'user_id,item_id,item_type' });
-        if (!error) favIds.add(id);
+        if (!error) setRef.add(id);
       }
       applyFilters();
     }
 
-    async function recordHistory(ch) {
-      if (!currentUser || !ch) return;
+    async function recordHistory(payload) {
+      if (!currentUser || !payload) return;
       await sb.from('watch_history').upsert({
         user_id: currentUser.id,
-        item_id: ch.id,
-        item_type: 'live',
-        title: ch.name,
-        poster_url: ch.logo_url || null,
-        platform: 'm3u',
-        target_url: ch.stream_url,
+        item_id: payload.id,
+        item_type: payload.type,
+        title: payload.title,
+        poster_url: payload.poster_url || null,
+        platform: payload.platform,
+        target_url: payload.target_url,
         last_watched_at: new Date().toISOString()
       }, { onConflict: 'user_id,item_id,item_type' });
 
-      const { data } = await sb.from('watch_history').select('*').order('last_watched_at', { ascending: false }).limit(8);
+      const { data } = await sb.from('watch_history').select('*').order('last_watched_at', { ascending: false }).limit(10);
       historyItems = data || [];
       renderHistory();
     }
@@ -242,20 +262,22 @@
     function renderHistory() {
       const section = document.getElementById('history-section');
       const list = document.getElementById('history-list');
-      if (!historyItems.length) {
-        section.style.display = 'none';
-        return;
-      }
+      if (!historyItems.length) { section.style.display = 'none'; return; }
       section.style.display = 'block';
       list.innerHTML = historyItems.map(item => `
-        <div class="chip" onclick="playLocal('${item.item_id}')">
+        <div class="chip" onclick="openHistoryItem('${item.item_id}', '${item.item_type}')">
           <strong>${item.title}</strong>
-          <span class="muted">${item.platform} · ${new Date(item.last_watched_at).toLocaleDateString('es-AR')}</span>
+          <span class="muted">${item.platform} · ${item.item_type === 'live' ? 'En vivo' : 'VOD'}</span>
         </div>
       `).join('');
     }
 
-    // --- Canales y filtros ---
+    function openHistoryItem(id, type) {
+      if (type === 'live') return playLocal(id);
+      const hist = historyItems.find(h => h.item_id === id && h.item_type === type);
+      if (hist?.target_url) window.open(hist.target_url, '_blank', 'noopener');
+    }
+
     async function loadChannels() {
       const { data, error } = await sb
         .from('live_channels')
@@ -272,41 +294,44 @@
       applyFilters();
     }
 
-    function setFavFilter(favOnly) {
-      onlyFavs = favOnly;
-      document.getElementById('filter-all').className = favOnly ? 'ghost' : 'secondary';
-      document.getElementById('filter-fav').className = favOnly ? 'secondary' : 'ghost';
+    function setLiveFilter(mode) {
+      liveFilter = mode;
+      document.getElementById('filter-all').className = mode === 'all' ? 'secondary' : 'ghost';
+      document.getElementById('filter-fav').className = mode === 'fav' ? 'secondary' : 'ghost';
+      document.getElementById('filter-pluto').className = mode === 'pluto' ? 'secondary' : 'ghost';
       applyFilters();
     }
 
     function applyFilters() {
       const q = document.getElementById('search').value.toLowerCase().trim();
-      const filtered = channels.filter(c => {
-        const matchText = c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q);
-        const matchFav = !onlyFavs || favIds.has(c.id);
-        return matchText && matchFav;
+      const filteredChannels = channels.filter(c => {
+        const matchText = c.name.toLowerCase().includes(q) || (c.category || '').toLowerCase().includes(q);
+        const matchMode =
+          liveFilter === 'all' ||
+          (liveFilter === 'fav' && favLiveIds.has(c.id)) ||
+          (liveFilter === 'pluto' && ((c.platform || '').toLowerCase() === 'pluto_tv' || (c.category || '').toLowerCase().includes('pluto')));
+        return matchText && matchMode;
       });
-      renderChannels(filtered);
+      renderChannels(filteredChannels);
+
+      const filteredVod = PLUTO_VOD_ITEMS.filter(v => v.title.toLowerCase().includes(q));
+      renderPlutoVod(filteredVod);
     }
 
     function renderChannels(list) {
       const container = document.getElementById('channels');
-      if (!list.length) {
-        container.innerHTML = '<p class="muted">No hay canales para mostrar.</p>';
-        return;
-      }
+      if (!list.length) { container.innerHTML = '<p class="muted">No hay canales para mostrar.</p>'; return; }
       container.innerHTML = list.map(ch => {
-        const isFav = favIds.has(ch.id);
+        const isFav = favLiveIds.has(ch.id);
+        const isPluto = (ch.platform || '').toLowerCase() === 'pluto_tv' || (ch.category || '').toLowerCase().includes('pluto');
         return `
         <article class="card">
           <div class="card-head">
             <div>
               <strong>${ch.name}</strong><br />
-              <span class="muted">${ch.category} · ${ch.region}</span>
+              <span class="muted">${isPluto ? 'Pluto TV' : ch.category} · ${ch.region}</span>
             </div>
-            <button class="${isFav ? 'fav-active' : 'ghost'}" onclick="toggleFavorite('${ch.id}')" title="Favorito">
-              ${isFav ? '★' : '☆'}
-            </button>
+            <button class="${isFav ? 'fav-active' : 'ghost'}" onclick="toggleFavorite('${ch.id}', 'live')">${isFav ? '★' : '☆'}</button>
           </div>
           <div class="row">
             <button onclick="playLocal('${ch.id}')">▶ Ver</button>
@@ -317,11 +342,52 @@
       }).join('');
     }
 
+    function renderPlutoVod(list) {
+      const container = document.getElementById('pluto-vod');
+      if (!list.length) { container.innerHTML = '<p class="muted">Sin coincidencias en Pluto TV On Demand.</p>'; return; }
+      container.innerHTML = list.map(item => {
+        const isFav = favVodIds.has(item.id);
+        return `
+        <article class="card">
+          ${item.poster_url ? `<img class="poster" src="${item.poster_url}" alt="${item.title}" />` : `<div class="poster" style="display:flex;align-items:center;justify-content:center;color:#64748b;">Pluto TV</div>`}
+          <div class="card-head">
+            <div>
+              <strong>${item.title}</strong><br />
+              <span class="muted">${item.type === 'tv' ? 'Serie' : 'Película'} · ${item.year}</span>
+            </div>
+            <button class="${isFav ? 'fav-active' : 'ghost'}" onclick="toggleFavorite('${item.id}', '${item.type}')">${isFav ? '★' : '☆'}</button>
+          </div>
+          <button onclick="openPlutoVod('${item.id}')">Abrir en Pluto TV</button>
+        </article>`;
+      }).join('');
+    }
+
+    function openPlutoVod(id) {
+      const item = PLUTO_VOD_ITEMS.find(v => v.id === id);
+      if (!item) return;
+      recordHistory({
+        id: item.id,
+        type: item.type,
+        title: item.title,
+        poster_url: item.poster_url,
+        platform: 'pluto_tv',
+        target_url: item.target_url
+      });
+      window.open(item.target_url, '_blank', 'noopener');
+    }
+
     function playLocal(id) {
       const ch = channels.find(c => c.id === id);
       if (!ch) return;
       currentChannel = ch;
-      recordHistory(ch);
+      recordHistory({
+        id: ch.id,
+        type: 'live',
+        title: ch.name,
+        poster_url: ch.logo_url,
+        platform: ch.platform || 'm3u',
+        target_url: ch.stream_url
+      });
 
       const box = document.getElementById('player-box');
       const video = document.getElementById('video');
@@ -337,16 +403,11 @@
       }
     }
 
-    // --- Chromecast + Respaldo Samsung Internet ---
-    function setCastStatus(text) {
-      document.getElementById('cast-status').textContent = text;
-    }
+    function setCastStatus(text) { document.getElementById('cast-status').textContent = text; }
 
     function showNoCastFallback() {
       castAvailable = false;
-      setCastStatus(isSamsungInternet
-        ? 'Samsung Internet: Cast nativo no compatible'
-        : 'Chromecast: no disponible en este navegador');
+      setCastStatus(isSamsungInternet ? 'Samsung Internet: Cast nativo no compatible' : 'Chromecast: no disponible en este navegador');
       document.getElementById('no-cast-notice').style.display = 'block';
       document.getElementById('btn-stop-cast').style.display = 'none';
       if (isAndroid) document.getElementById('btn-bar-chrome').style.display = 'inline-block';
@@ -362,9 +423,7 @@
           castAvailable = true;
           setCastStatus('Chromecast: listo para conectar');
         } catch (e) { showNoCastFallback(); }
-      } else {
-        showNoCastFallback();
-      }
+      } else { showNoCastFallback(); }
     };
 
     setTimeout(() => { if (!castAvailable) showNoCastFallback(); }, 3000);
@@ -383,9 +442,7 @@
       try {
         await navigator.clipboard.writeText(text);
         setCastStatus(`Copiado: ${label || '.m3u8'}`);
-      } catch (e) {
-        prompt('Copiá este enlace .m3u8:', text);
-      }
+      } catch (e) { prompt('Copiá este enlace .m3u8:', text); }
     }
 
     function copyChannelUrl(id) {
@@ -404,26 +461,27 @@
         await context.requestSession();
         castSession = context.getCurrentSession();
         setCastStatus(`Chromecast: conectado a ${castSession.getCastDevice().friendlyName}`);
-      } catch (e) {
-        setCastStatus('Chromecast: conexión cancelada o no disponible');
-      }
+      } catch (e) { setCastStatus('Chromecast: conexión cancelada o no disponible'); }
     }
 
     async function castChannel(id) {
       const ch = channels.find(c => c.id === id);
       if (!ch) return;
       currentChannel = ch;
-      recordHistory(ch);
+      recordHistory({
+        id: ch.id,
+        type: 'live',
+        title: ch.name,
+        poster_url: ch.logo_url,
+        platform: ch.platform || 'm3u',
+        target_url: ch.stream_url
+      });
       await castCurrent();
     }
 
     async function castCurrent() {
       if (!currentChannel) return;
-      if (!castAvailable) {
-        showNoCastFallback();
-        copyText(currentChannel.stream_url, currentChannel.name);
-        return;
-      }
+      if (!castAvailable) { showNoCastFallback(); copyText(currentChannel.stream_url, currentChannel.name); return; }
       const context = cast.framework.CastContext.getInstance();
       castSession = context.getCurrentSession();
       if (!castSession) await connectCast();
@@ -432,16 +490,13 @@
       const mediaInfo = new chrome.cast.media.MediaInfo(currentChannel.stream_url, 'application/x-mpegurl');
       mediaInfo.metadata = new chrome.cast.media.GenericMediaMetadata();
       mediaInfo.metadata.title = currentChannel.name;
-
-      const request = new chrome.cast.media.LoadRequest(mediaInfo);
-      await castSession.loadMedia(request);
+      await castSession.loadMedia(new chrome.cast.media.LoadRequest(mediaInfo));
       setCastStatus(`Transmitiendo: ${currentChannel.name}`);
     }
 
     function stopCast() {
       if (!castAvailable) return;
-      const context = cast.framework.CastContext.getInstance();
-      const session = context.getCurrentSession();
+      const session = cast.framework.CastContext.getInstance().getCurrentSession();
       if (session) session.endSession(true);
       setCastStatus('Chromecast: desconectado');
     }
@@ -450,6 +505,7 @@
 
     (async () => {
       await loadChannels();
+      renderPlutoVod(PLUTO_VOD_ITEMS);
       const { data } = await sb.auth.getSession();
       updateAuthUI(data.session?.user || null);
     })();
